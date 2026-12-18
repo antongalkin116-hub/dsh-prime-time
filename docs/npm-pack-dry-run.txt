@@ -1,0 +1,38 @@
+npm notice
+npm notice package: dsh-prime-time@1.2.0
+npm notice Tarball Contents
+npm notice 7.1kB CHANGELOG.md
+npm notice 1.1kB LICENSE
+npm notice 43.0kB README.md
+npm notice 56.4kB client.js
+npm notice 67B cordis.patch.yml
+npm notice 54.2kB docs/screenshots/calendar-warning-dark.png
+npm notice 45.5kB docs/screenshots/dark-theme.png
+npm notice 47.0kB docs/screenshots/light-theme.png
+npm notice 111.7kB docs/screenshots/plugin-page-dark.png
+npm notice 46.0kB docs/screenshots/timezone-india-emulated.png
+npm notice 51.0kB docs/screenshots/tooltip-dark.png
+npm notice 534B icon.svg
+npm notice 530B index.js
+npm notice 697B locale/en.json
+npm notice 1.0kB locale/ru.json
+npm notice 625B locale/zh.json
+npm notice 2.0kB package.json
+npm notice 10.2kB src/client.cjs
+npm notice 3.3kB src/format.cjs
+npm notice 7.1kB src/holidays.cjs
+npm notice 2.8kB src/locales.cjs
+npm notice 28.8kB src/schedule.cjs
+npm notice 2.9kB src/view.cjs
+npm notice Tarball Details
+npm notice name: dsh-prime-time
+npm notice version: 1.2.0
+npm notice filename: dsh-prime-time-1.2.0.tgz
+npm notice package size: 384.0 kB
+npm notice unpacked size: 523.5 kB
+npm notice shasum: c62321eca68b8c53edf009e257dbb2947d4412dc
+npm notice integrity: sha512-5Qp/rTj2gATJa[...]r62ONsTexUNqw==
+npm notice total files: 23
+npm notice
+dsh-prime-time-1.2.0.tgz
+

@@ -1,0 +1,14 @@
+✔ client.js побайтно совпадает с результатом сборки из текущих src (renderBundle) (4.3013ms)
+✔ package.json v1.2.0: публичный пакет, MIT, repository/homepage/bugs, engines, exports и files для npm (3.9495ms)
+✔ README: все ссылки и картинки абсолютные (GitHub/npm), GitHub-цели существуют в репозитории (2.1086ms)
+✔ Документация и манифест без личных абсолютных путей; ОТЧЁТ.md перенесён в docs (1.7692ms)
+✔ CI workflow: матрица Node 20/22/24, npm test, node --check client.js/index.js, сборка и git diff --exit-code client.js (0.2391ms)
+✔ client.cjs кэширует состояние: getZone вызывается один раз в тике и не повторяется в рендере; сетевых API нет (0.7227ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 21.8439

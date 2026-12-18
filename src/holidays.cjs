@@ -122,10 +122,20 @@ const HOLIDAY_DATES = Object.freeze(entries.map((entry) => entry.date));
 /** Справочник дата → { date, year, nameZh, nameRu }. */
 const HOLIDAYS_BY_DATE = Object.freeze(byDate);
 
+/** Годы, для которых в зашитом официальном календаре есть праздничные даты. */
+const CALENDAR_YEARS = Object.freeze(
+  Array.from(new Set(HOLIDAY_RANGES.map((range) => range.year))).sort((a, b) => a - b),
+);
+const CALENDAR_FIRST_YEAR = CALENDAR_YEARS[0];
+const CALENDAR_THROUGH = CALENDAR_YEARS[CALENDAR_YEARS.length - 1];
+
 module.exports = {
   OFFICIAL_NOTICES,
   HOLIDAY_RANGES,
   ADJUSTED_WORKING_WEEKENDS,
   HOLIDAY_DATES,
   HOLIDAYS_BY_DATE,
+  CALENDAR_YEARS,
+  CALENDAR_FIRST_YEAR,
+  CALENDAR_THROUGH,
 };

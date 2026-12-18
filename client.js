@@ -146,12 +146,22 @@ const HOLIDAY_DATES = Object.freeze(entries.map((entry) => entry.date));
 /** Справочник дата → { date, year, nameZh, nameRu }. */
 const HOLIDAYS_BY_DATE = Object.freeze(byDate);
 
+/** Годы, для которых в зашитом официальном календаре есть праздничные даты. */
+const CALENDAR_YEARS = Object.freeze(
+  Array.from(new Set(HOLIDAY_RANGES.map((range) => range.year))).sort((a, b) => a - b),
+);
+const CALENDAR_FIRST_YEAR = CALENDAR_YEARS[0];
+const CALENDAR_THROUGH = CALENDAR_YEARS[CALENDAR_YEARS.length - 1];
+
 module.exports = {
   OFFICIAL_NOTICES,
   HOLIDAY_RANGES,
   ADJUSTED_WORKING_WEEKENDS,
   HOLIDAY_DATES,
   HOLIDAYS_BY_DATE,
+  CALENDAR_YEARS,
+  CALENDAR_FIRST_YEAR,
+  CALENDAR_THROUGH,
 };
     });
 
@@ -161,7 +171,7 @@ module.exports = {
 /**
  * Чистое расписание «прайм-тайма» DeepSeek.
  *
- * Тарифное правило (v1.1, ТЗ от 18.12.2026):
+ * Тарифное правило (v1.2, ТЗ от 18.12.2026):
  *   peak — по будням пн–пт, кроме государственных праздников КНР:
  *          ровно [01:00, 04:00) и [06:00, 10:00) UTC;
  *   всё остальное — off-peak (скидка 50 % от цены peak).
@@ -172,15 +182,21 @@ module.exports = {
  * через UTC+8, чтобы это было явно и не зависело от пояса пользователя.
  *
  * Отображение (шкала суток, «сейчас», подпись пояса, обратный отсчёт) —
- * в локальном времени компьютера/браузера. Функция getZone лишь вычисляет
+ * в локальном времени компьютера/браузера. Функция getZone вычисляет
  * локальные поля через системные Date-аксессоры (или через явно переданный
  * IANA-пояс для тестов). Смещение берётся на конкретное мгновение, поэтому
  * летнее время и получасовые пояса учитываются автоматически.
+ *
+ * Версия 1.2: локальные «настенные» часы переводятся в UTC с явным различением
+ * несуществующего времени (дыры при переводе часов вперёд) и повторяющегося
+ * времени (при переводе часов назад).
  */
 
 const {
   HOLIDAY_DATES,
   HOLIDAYS_BY_DATE,
+  CALENDAR_FIRST_YEAR,
+  CALENDAR_THROUGH,
 } = require('./holidays.cjs');
 
 const SECOND_MS = 1000;
@@ -188,7 +204,6 @@ const MINUTE_MS = 60 * SECOND_MS;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const CHINA_OFFSET_MINUTES = 8 * 60;
-const CHINA_OFFSET_MS = CHINA_OFFSET_MINUTES * MINUTE_MS;
 
 /** Окна peak в минутах от UTC-полуночи; левая граница входит, правая — нет. */
 const PEAK_WINDOWS_UTC = Object.freeze([
@@ -200,6 +215,14 @@ const PEAK_WINDOWS_UTC = Object.freeze([
 const BOUNDARY_HOURS_UTC = Object.freeze([1, 4, 6, 10]);
 const MAX_SCAN_DAYS = 10000;
 const MINUS = '\u2212';
+
+/**
+ * Точки опроса смещения для перевода локальных часов в UTC: ±36 часов от
+ * «настенной» даты с шагом 12 часов. Современные смещения лежат в пределах
+ * UTC−12…UTC+14, поэтому любая пара смещений «до/после» перехода около
+ * запрошенного времени попадает в выборку.
+ */
+const WALL_OFFSET_SAMPLE_HOURS = Object.freeze([-36, -24, -12, 0, 12, 24, 36]);
 
 const zoneFormatters = new Map();
 
@@ -307,7 +330,8 @@ function getZoneFormatter(timeZone) {
 function getLocalParts(date, timeZone = undefined) {
   const ms = readInstantMs(date);
   if (timeZone === undefined || timeZone === null) {
-    const offsetMinutes = -date.getTimezoneOffset();
+    // Нормализуем −0 (UTC в системном поясе) к обычному нулю.
+    const offsetMinutes = -date.getTimezoneOffset() || 0;
     const year = date.getFullYear();
     const month = date.getMonth() + 1;
     const day = date.getDate();
@@ -365,33 +389,79 @@ function getLocalParts(date, timeZone = undefined) {
   };
 }
 
+function isLeapYear(year) {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+function daysInMonth(year, month) {
+  const lengths = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return lengths[month - 1];
+}
+
+/** Проверка реальной григорианской даты вида «ГГГГ-ММ-ДД». */
+function isValidDateKey(key) {
+  if (typeof key !== 'string') return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return false;
+  return day <= daysInMonth(year, month);
+}
+
+function validateHolidayKey(key) {
+  if (typeof key !== 'string') {
+    throw new TypeError(`Ключ праздника должен быть строкой «ГГГГ-ММ-ДД», получено: ${typeof key}.`);
+  }
+  if (!isValidDateKey(key)) {
+    throw new RangeError(`Некорректная или несуществующая дата праздника: «${key}». Ожидается реальная дата «ГГГГ-ММ-ДД».`);
+  }
+  return key;
+}
+
 /**
- * Московские поля для обратной совместимости с API 1.0 (не зависят от пояса
- * машины). Основной код версии 1.1 использует getLocalParts/getZone.local.
+ * Нормализует любой поддерживаемый вход к валидированному Set дат.
+ *
+ * Членство определяется ТОЛЬКО наличием ключа: значения Map/объекта (true,
+ * false, undefined, строка, объект) не влияют на то, считается ли дата
+ * праздником. Массив, Set, Map и обычный объект (включая null-прототип)
+ * поддерживаются; дубликаты схлопываются; ключи проверяются на формат
+ * «ГГГГ-ММ-ДД» и реальность даты. Битый ключ — RangeError, неверный тип
+ * контейнера или ключа — TypeError.
  */
-function getMoscowParts(date) {
-  return buildParts(readInstantMs(date), 3 * 60, 'Europe/Moscow');
-}
-
-/** Мгновение по московским настенным часам — удобно для старых тестов и примеров. */
-function mskDate(year, month, day, hour = 0, minute = 0, second = 0, millisecond = 0) {
-  return new Date(Date.UTC(year, month - 1, day, hour - 3, minute, second, millisecond));
-}
-
 function normalizeHolidays(holidays) {
+  if (holidays === null || holidays === undefined) {
+    throw new TypeError('Список праздников должен быть массивом, Set, Map или объектом дат.');
+  }
+  const result = new Set();
+  const add = (key) => {
+    result.add(validateHolidayKey(key));
+  };
   if (holidays instanceof Map) {
-    return new Map(Array.from(holidays.entries(), ([key, value]) => [String(key), value]));
+    for (const key of holidays.keys()) add(key);
+    return result;
   }
   if (holidays instanceof Set) {
-    return new Map(Array.from(holidays, (key) => [String(key), true]));
+    for (const key of holidays) add(key);
+    return result;
   }
   if (Array.isArray(holidays)) {
-    return new Map(holidays.map((key) => [String(key), true]));
+    for (const key of holidays) add(key);
+    return result;
   }
-  if (holidays !== null && typeof holidays === 'object') {
-    return new Map(Object.entries(holidays));
+  const prototype = typeof holidays === 'object' ? Object.getPrototypeOf(holidays) : undefined;
+  if (typeof holidays === 'object' && (prototype === Object.prototype || prototype === null)) {
+    for (const key of Object.keys(holidays)) add(key);
+    return result;
   }
-  throw new TypeError('Список праздников должен быть массивом, Set, Map или объектом дат.');
+  throw new TypeError('Список праздников должен быть массивом, Set, Map или обычным объектом дат.');
+}
+
+const DEFAULT_HOLIDAY_SET = normalizeHolidays(HOLIDAY_DATES);
+
+function resolveHolidaySet(holidays) {
+  return holidays === HOLIDAY_DATES ? DEFAULT_HOLIDAY_SET : normalizeHolidays(holidays);
 }
 
 function isWithinPeakWindow(utcMinutesSinceMidnight) {
@@ -402,22 +472,94 @@ function dateKeyFromUtcDate(date) {
   return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
 }
 
+function requireInteger(value, name, min, max) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new RangeError(`${name} должно быть целым числом в диапазоне ${min}…${max}, получено: ${String(value)}.`);
+  }
+}
+
+function assertValidWallFields(year, month, day, hour, minute, second, millisecond) {
+  requireInteger(year, 'Год', 100, 9999);
+  requireInteger(month, 'Месяц', 1, 12);
+  requireInteger(day, 'День', 1, daysInMonth(year, month));
+  requireInteger(hour, 'Час', 0, 23);
+  requireInteger(minute, 'Минуты', 0, 59);
+  requireInteger(second, 'Секунды', 0, 59);
+  requireInteger(millisecond, 'Миллисекунды', 0, 999);
+}
+
+function localWallMsAt(utcMs, timeZone) {
+  const parts = getLocalParts(new Date(utcMs), timeZone);
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond);
+}
+
+function collectOffsets(wallAsUtc, timeZone) {
+  const offsets = [];
+  for (const hours of WALL_OFFSET_SAMPLE_HOURS) {
+    const offsetMinutes = getLocalParts(new Date(wallAsUtc + hours * HOUR_MS), timeZone).offsetMinutes;
+    if (!offsets.includes(offsetMinutes)) offsets.push(offsetMinutes);
+  }
+  return offsets;
+}
+
 /**
- * Перевод локальных «настенных» часов в абсолютное UTC-мгновение.
- * Итеративно подбирает смещение, действующее в этот момент (важно для суток
- * с переходом на летнее/зимнее время). Без timeZone работает с системным
- * поясом браузера/ОС, с ним — с указанным IANA-поясом.
+ * Перевод локальных «настенных» часов в абсолютное UTC-мгновение (мс).
+ *
+ * Правила для неоднозначностей (явно различаем переходы вперёд и назад):
+ *
+ * 1. Обычное время — единственное t, локальные поля которого совпадают с
+ *    запрошенными.
+ * 2. Повторяющееся время (часы перевели назад, например Нью-Йорк
+ *    01.11.2026 01:30) — возвращается ПЕРВОЕ вхождение: более раннее
+ *    UTC-мгновение, когда действовало смещение до перехода.
+ * 3. Несуществующее время (дыра при переводе вперёд, например Нью-Йорк
+ *    08.03.2026 02:30 или Сантьяго 06.09.2026 00:00) — возвращается ПЕРВЫЙ
+ *    действительный момент после разрыва, то есть мгновение перехода, когда
+ *    часы уже показывают время после прыжка. Для полуночной дыры Сантьяго это
+ *    начало локальных суток 06.09.2026 (01:00 местного времени).
+ *
+ * Смещения берутся из реального пояса (системного или указанного IANA) в
+ * нескольких точках около запрошенной стенной даты; кандидаты проверяются
+ * обратным форматированием, поэтому реализация не зависит от предположения
+ * о знаке или величине смещения. Без timeZone используется системный пояс
+ * браузера/ОС, с ним — указанный IANA-пояс.
  */
 function localWallTimeToUtcMs(year, month, day, hour = 0, minute = 0, second = 0, millisecond = 0, timeZone = undefined) {
+  assertValidWallFields(year, month, day, hour, minute, second, millisecond);
   const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
-  let guess = wallAsUtc;
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    const offsetMinutes = getLocalParts(new Date(guess), timeZone).offsetMinutes;
-    const target = wallAsUtc - offsetMinutes * MINUTE_MS;
-    if (target === guess) return guess;
-    guess = target;
+  const offsets = collectOffsets(wallAsUtc, timeZone);
+  const candidateTimes = Array.from(new Set(offsets.map((offsetMinutes) => wallAsUtc - offsetMinutes * MINUTE_MS)));
+  candidateTimes.sort((left, right) => left - right);
+
+  const valid = [];
+  for (const candidate of candidateTimes) {
+    if (localWallMsAt(candidate, timeZone) === wallAsUtc) valid.push(candidate);
   }
-  return guess;
+  if (valid.length > 0) return Math.min(...valid);
+
+  // Время не существует (дыра перевода вперёд). Кандидаты со старым и новым
+  // смещением лежат по разные стороны разрыва; ищем первый момент, когда
+  // локальные часы достигли запрошенного значения или перескочили его.
+  let lo = null;
+  let hi = null;
+  for (const candidate of candidateTimes) {
+    const wall = localWallMsAt(candidate, timeZone);
+    if (wall < wallAsUtc) {
+      if (lo === null || candidate > lo) lo = candidate;
+    } else if (wall > wallAsUtc) {
+      if (hi === null || candidate < hi) hi = candidate;
+    }
+  }
+  if (lo === null || hi === null || hi <= lo) {
+    throw new Error(`Не удалось разрешить несуществующее локальное время ${year}-${pad2(month)}-${pad2(day)} ${pad2(hour)}:${pad2(minute)}.`);
+  }
+  while (hi - lo > 1) {
+    const middle = Math.floor((lo + hi) / 2);
+    const wall = localWallMsAt(middle, timeZone);
+    if (wall >= wallAsUtc) hi = middle;
+    else lo = middle;
+  }
+  return hi;
 }
 
 /**
@@ -429,9 +571,15 @@ function localWallTimeToUtcMs(year, month, day, hour = 0, minute = 0, second = 0
  * пересекаются с абсолютным интервалом локальных суток и только затем
  * переводятся в локальные «настенные» минуты.
  *
+ * Границы суток определяются через localWallTimeToUtcMs: на дне с полуночной
+ * дырой (Сантьяго) сутки начинаются с первого действительного момента после
+ * разрыва, на дне с повторяющейся полуночью — с первого вхождения. Поэтому
+ * длительность суток может быть 23 или 25 часов, а шкала всё равно занимает
+ * диапазон стенной разметки 00:00–24:00.
+ *
  * @returns {ReadonlyArray<{zone:'peak'|'off-peak', start:number, end:number, startMinute:number, endMinute:number}>}
  */
-function buildLocalDaySegments(ms, local, holidayMap, timeZone) {
+function buildLocalDaySegments(local, holidaySet, timeZone) {
   const startMs = localWallTimeToUtcMs(local.year, local.month, local.day, 0, 0, 0, 0, timeZone);
   const nextCalendar = new Date(Date.UTC(local.year, local.month - 1, local.day + 1));
   const endMs = localWallTimeToUtcMs(
@@ -453,7 +601,7 @@ function buildLocalDaySegments(ms, local, holidayMap, timeZone) {
     const utcDay = new Date(anchor);
     const weekday = utcDay.getUTCDay();
     if (weekday === 0 || weekday === 6) continue;
-    if (holidayMap.has(dateKeyFromUtcDate(utcDay))) continue;
+    if (holidaySet.has(dateKeyFromUtcDate(utcDay))) continue;
     for (const window of PEAK_WINDOWS_UTC) {
       const start = Math.max(anchor + window.from * MINUTE_MS, startMs);
       const end = Math.min(anchor + window.to * MINUTE_MS, endMs);
@@ -488,11 +636,11 @@ function buildLocalDaySegments(ms, local, holidayMap, timeZone) {
 
   const segments = [];
   for (const part of raw) {
-    let startMinute = toWallMinutes(part.start, false);
+    const startMinute = toWallMinutes(part.start, false);
     let endMinute = toWallMinutes(part.end, true);
-    // В редкий час перевода часов «назад» отображение по стенным минутам может
-    // оказаться немонотонным; для шкалы 00–24 такой вырожденный отрезок
-    // схлопываем, чтобы не получить отрицательную ширину.
+    // В час перевода часов «назад» отображение по стенным минутам может быть
+    // немонотонным; для шкалы 00–24 вырожденный отрезок схлопываем, чтобы не
+    // получить отрицательную ширину.
     if (endMinute < startMinute) endMinute = startMinute;
     if (endMinute <= startMinute) continue;
     segments.push(Object.freeze({
@@ -517,36 +665,46 @@ function normalizeOptions(options) {
 
 /** Сегменты шкалы локальных суток для указанного мгновения. */
 function getLocalDaySegments(date, holidays = HOLIDAY_DATES, options = {}) {
-  const ms = readInstantMs(date);
+  readInstantMs(date);
   const { timeZone } = normalizeOptions(options);
   const local = getLocalParts(date, timeZone);
-  return buildLocalDaySegments(ms, local, normalizeHolidays(holidays), timeZone);
+  return buildLocalDaySegments(local, resolveHolidaySet(holidays), timeZone);
+}
+
+function computeTariffStatus(ms, holidaySet) {
+  const utc = buildParts(ms, 0, 'UTC');
+  const china = buildParts(ms, CHINA_OFFSET_MINUTES, 'Asia/Shanghai');
+  const isHoliday = holidaySet.has(china.dateKey);
+  const isWeekend = utc.weekday === 0 || utc.weekday === 6;
+  const isWorkday = !isWeekend && !isHoliday;
+  const peak = isWorkday && isWithinPeakWindow(utc.minutesSinceMidnight);
+  return { utc, china, isHoliday, isWeekend, isWorkday, peak };
 }
 
 /**
  * Чистая функция зоны.
  *
  * @param {Date} date — абсолютное мгновение (Date хранит UTC-мгновение).
- * @param {string[]|Set<string>|Map<string, unknown>|Record<string, unknown>} [holidays]
+ * @param {Array<string>|Set<string>|Map<string, unknown>|Record<string, unknown>} [holidays]
  *        список праздников КНР «ГГГГ-ММ-ДД» по китайскому календарю; по умолчанию 2026–2027.
+ *        Для Map/объекта важны только ключи; значения могут быть любыми.
  * @param {{timeZone?: string}} [options] — необязательный IANA-пояс для отображения;
  *        без него используется локальный пояс браузера/системы.
  * @returns {Readonly<object>} тарифная зона, локальные поля, китайская дата,
- *          сегменты локальной шкалы и мгновение следующей смены.
+ *          сегменты локальной шкалы, сведения о календаре и следующая смена.
+ *          now/nextChange — геттеры, возвращающие новую Date-копию: изменение
+ *          полученного объекта не влияет на состояние.
  */
 function getZone(date, holidays = HOLIDAY_DATES, options = {}) {
   const ms = readInstantMs(date);
   const { timeZone } = normalizeOptions(options);
-  const utc = getUtcParts(date);
-  const china = getChinaParts(date);
+  const holidaySet = resolveHolidaySet(holidays);
+  const status = computeTariffStatus(ms, holidaySet);
+  const { utc, china, isHoliday, isWeekend, isWorkday, peak } = status;
   const local = getLocalParts(date, timeZone);
-  const holidayMap = normalizeHolidays(holidays);
-  const holidayValue = holidayMap.get(china.dateKey);
-  const isHoliday = holidayValue !== undefined;
-  const isWeekend = utc.weekday === 0 || utc.weekday === 6;
-  const isWorkday = !isWeekend && !isHoliday;
-  const peak = isWorkday && isWithinPeakWindow(utc.minutesSinceMidnight);
-  const segments = buildLocalDaySegments(ms, local, holidayMap, timeZone);
+  const segments = buildLocalDaySegments(local, holidaySet, timeZone);
+  const calendarThrough = CALENDAR_THROUGH;
+  const calendarKnown = china.year >= CALENDAR_FIRST_YEAR && china.year <= CALENDAR_THROUGH;
 
   // Следующая смена ищется по UTC-календарю: окна 01–04 и 06–10 UTC.
   const dayAnchorMs = Date.UTC(utc.year, utc.month - 1, utc.day);
@@ -557,7 +715,7 @@ function getZone(date, holidays = HOLIDAY_DATES, options = {}) {
     const weekday = dayDate.getUTCDay();
     if (weekday === 0 || weekday === 6) continue;
     // Границы 01:00–10:00 UTC лежат в той же календарной дате Китая (UTC+8).
-    if (holidayMap.has(dateKeyFromUtcDate(dayDate))) continue;
+    if (holidaySet.has(dateKeyFromUtcDate(dayDate))) continue;
     for (const hour of BOUNDARY_HOURS_UTC) {
       const candidate = anchor + hour * HOUR_MS;
       if (candidate > ms) {
@@ -576,13 +734,12 @@ function getZone(date, holidays = HOLIDAY_DATES, options = {}) {
     holiday = Object.freeze({
       dateKey: china.dateKey,
       nameZh: known?.nameZh ?? null,
-      nameRu: known?.nameRu
-        ?? (typeof holidayValue === 'string' ? holidayValue : holidayValue?.nameRu ?? holidayValue?.name ?? null),
+      nameRu: known?.nameRu ?? null,
     });
   }
 
   const nextDate = new Date(nextChangeMs);
-  return Object.freeze({
+  const state = {
     zone: peak ? 'peak' : 'off-peak',
     peak,
     discountPercent: peak ? 0 : 50,
@@ -590,33 +747,38 @@ function getZone(date, holidays = HOLIDAY_DATES, options = {}) {
     isWeekend,
     isHoliday,
     holiday,
-    now: new Date(ms),
+    /** Год, по который включён официальный праздничный календарь (сейчас 2027). */
+    calendarThrough,
+    /** true, если китайская дата текущего мгновения покрыта официальным календарём. */
+    calendarKnown,
+    /** Новый объект Date на каждое обращение; мутация копии не меняет состояние. */
+    get now() { return new Date(ms); },
     utc: Object.freeze(utc),
     china: Object.freeze(china),
     local: Object.freeze(local),
     segments,
-    nextChange: nextDate,
+    /** Новый объект Date на каждое обращение; мутация копии не меняет состояние. */
+    get nextChange() { return new Date(nextChangeMs); },
     nextChangeUtc: Object.freeze(getUtcParts(nextDate)),
     nextChangeLocal: Object.freeze(getLocalParts(nextDate, timeZone)),
-  });
+  };
+  return Object.freeze(state);
 }
 
-/** Короткая обёртка: true, если в этот момент действует peak. */
+/** Короткая облегчённая проверка: true, если в этот момент действует peak. */
 function isPeak(date, holidays = HOLIDAY_DATES) {
-  return getZone(date, holidays).peak;
+  const ms = readInstantMs(date);
+  return computeTariffStatus(ms, resolveHolidaySet(holidays)).peak;
 }
 
 module.exports = {
   PEAK_WINDOWS_UTC,
   BOUNDARY_HOURS_UTC,
   CHINA_OFFSET_MINUTES,
-  CHINA_OFFSET_MS,
   formatUtcOffset,
   getUtcParts,
   getChinaParts,
   getLocalParts,
-  getMoscowParts,
-  mskDate,
   getLocalDaySegments,
   getZone,
   isPeak,
@@ -698,6 +860,84 @@ function formatCountdown(t, state) {
 module.exports = { getCountdownParts, formatTimeZoneLabel, formatCountdown };
     });
 
+    __define("view.cjs", function (require, module, exports) {
+'use strict';
+
+/**
+ * Чистая модель представления индикатора: из состояния getZone и переводчика t
+ * получает все видимые строки, ARIA-подписи, сегменты и строки подсказки.
+ * Не зависит от React/DOM, поэтому проверяется обычными модульными тестами.
+ */
+
+const { formatCountdown, formatTimeZoneLabel } = require('./format.cjs');
+
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+/**
+ * @param {(key:string, params?:Record<string, unknown>)=>string} t
+ * @param {object} state — результат getZone(date).
+ */
+function buildWidgetView(t, state) {
+  const sign = state.peak ? t('sign.peak') : t('sign.offPeak');
+  const signColor = state.peak
+    ? 'var(--dsw-alias-state-error-primary)'
+    : 'var(--dsw-alias-state-success-primary)';
+  const timezone = formatTimeZoneLabel(t, state.local);
+  const countdown = formatCountdown(t, state);
+  const localTime = `${pad2(state.local.hour)}:${pad2(state.local.minute)}`;
+  const nowPercent = `${(state.local.minutesSinceMidnight / 1440) * 100}%`;
+  const widgetLabel = t('widget.aria', { sign, countdown, timezone });
+  const scaleLabel = t('scale.aria', { time: localTime, sign, timezone });
+
+  const segments = state.segments.map((segment, index) => ({
+    key: index,
+    zone: segment.zone,
+    className: `pt-seg ${segment.zone === 'peak' ? 'pt-seg-peak' : 'pt-seg-off'}`,
+    width: `${((segment.endMinute - segment.startMinute) / 1440) * 100}%`,
+  }));
+
+  const tooltipLines = [
+    { key: 'prices', className: 'pt-tooltip-line', text: t('tooltip.prices') },
+    { key: 'schedule', className: 'pt-tooltip-line pt-tooltip-muted', text: t('tooltip.schedule') },
+  ];
+  if (state.isHoliday) {
+    tooltipLines.push({ key: 'holiday', className: 'pt-tooltip-line', text: t('tooltip.holiday') });
+  } else if (state.isWeekend) {
+    tooltipLines.push({ key: 'weekend', className: 'pt-tooltip-line', text: t('tooltip.weekend') });
+  }
+  if (!state.calendarKnown) {
+    tooltipLines.push({
+      key: 'calendar',
+      className: 'pt-tooltip-line pt-tooltip-warning',
+      text: t('tooltip.calendarUnknown', { through: state.calendarThrough }),
+    });
+  }
+
+  const meta = [{ key: 'timezone', text: timezone }];
+  if (state.isHoliday && state.holiday && state.holiday.nameRu) {
+    meta.push({ key: 'holiday', text: `· ${t('holiday.today', { name: state.holiday.nameRu })}` });
+  }
+
+  return Object.freeze({
+    sign,
+    signColor,
+    timezone,
+    countdown,
+    localTime,
+    nowPercent,
+    widgetLabel,
+    scaleLabel,
+    segments: Object.freeze(segments.map((segment) => Object.freeze(segment))),
+    tooltipLines: Object.freeze(tooltipLines.map((line) => Object.freeze(line))),
+    meta: Object.freeze(meta.map((item) => Object.freeze(item))),
+  });
+}
+
+module.exports = { buildWidgetView };
+    });
+
     __define("locales.cjs", function (require, module, exports) {
 'use strict';
 
@@ -730,11 +970,12 @@ const RU_DICTIONARY = Object.freeze({
   'weekday.6': 'сб',
   'holiday.today': 'праздник КНР: {name}',
   'tooltip.title': 'Прайм-тайм DeepSeek',
-  'tooltip.prices': 'В прайм-тайм цены в 2 раза выше. Например, ввод с кэш-промахом: $0.15 → $0.30 за 1 млн токенов.',
+  'tooltip.prices': 'В прайм-тайм цены в 2 раза выше. Ввод с кэш-промахом за 1 млн токенов: deepseek-flash — $0.15 → $0.30; deepseek-v4-pro — $0.66 → $1.32.',
   'tooltip.schedule': 'Дорого: пн–пт 01:00–04:00 и 06:00–10:00 UTC, кроме праздников КНР. Это красные участки вашей шкалы; в остальное время действует −50%.',
   'tooltip.weekend': 'Сейчас выходной по UTC — действует дешёвый тариф.',
   'tooltip.holiday': 'Сейчас государственный праздник КНР (по календарю Китая) — действует дешёвый тариф.',
-  'scale.aria': 'Шкала суток по Москве, от 00:00 до 24:00. Сейчас {time}: {sign}.',
+  'tooltip.calendarUnknown': 'Календарь праздников КНР заканчивается {through} — для этой даты действует обычное правило.',
+  'scale.aria': 'Шкала суток по вашему местному времени ({timezone}), от 00:00 до 24:00. Сейчас {time}: {sign}.',
   'widget.aria': 'Прайм-тайм DeepSeek. {sign}. {countdown}. {timezone}.',
 });
 
@@ -752,7 +993,7 @@ module.exports = { RU_DICTIONARY };
  */
 
 const { getZone } = require('./schedule.cjs');
-const { formatCountdown, formatTimeZoneLabel } = require('./format.cjs');
+const { buildWidgetView } = require('./view.cjs');
 const { RU_DICTIONARY } = require('./locales.cjs');
 
 const NAMESPACE = 'prime-time';
@@ -935,6 +1176,9 @@ const STYLES = `
   color: var(--dsw-alias-label-primary);
   opacity: 0.82;
 }
+.pt-tooltip-warning {
+  color: var(--dsw-alias-state-warn-primary);
+}
 `;
 
 /**
@@ -946,7 +1190,10 @@ function createClient(externalRequire) {
   const h = React.createElement;
 
   function PrimeTimeWidget({ t }) {
-    const [now, setNow] = React.useState(() => new Date());
+    const [snapshot, setSnapshot] = React.useState(() => {
+      const current = new Date();
+      return { state: getZone(current) };
+    });
     const [tooltipOpen, setTooltipOpen] = React.useState(false);
     const tooltipId = React.useId();
 
@@ -956,9 +1203,11 @@ function createClient(externalRequire) {
       const tick = () => {
         if (disposed) return;
         const current = new Date();
-        setNow(current);
-        const state = getZone(current);
-        const sinceBoundary = state.nextChange.getTime() - current.getTime();
+        const nextState = getZone(current);
+        // getZone вызывается один раз за тик; рендер берёт готовое состояние
+        // из снимка, а не пересчитывает расписание повторно.
+        setSnapshot({ state: nextState });
+        const sinceBoundary = nextState.nextChange.getTime() - current.getTime();
         const untilNextSecond = 1000 - (((current.getTime() % 1000) + 1000) % 1000);
         // Просыпаемся на следующей секунде для отсчёта, но не позже границы
         // зоны: за 30 мс до неё ставим отдельное пробуждение сразу после неё.
@@ -972,33 +1221,23 @@ function createClient(externalRequire) {
       };
     }, []);
 
-    const state = getZone(now);
-    const sign = state.peak ? t('sign.peak') : t('sign.offPeak');
-    const signColor = state.peak
-      ? 'var(--dsw-alias-state-error-primary)'
-      : 'var(--dsw-alias-state-success-primary)';
-    const timezone = formatTimeZoneLabel(t, state.local);
-    const countdown = formatCountdown(t, state);
-    const localTime = `${String(state.local.hour).padStart(2, '0')}:${String(state.local.minute).padStart(2, '0')}`;
-    const nowPercent = `${(state.local.minutesSinceMidnight / 1440) * 100}%`;
-    const widgetLabel = t('widget.aria', { sign, countdown, timezone });
-    const scaleLabel = t('scale.aria', { time: localTime, sign });
-
-    const segments = state.segments.map((segment, index) => h('span', {
-      key: index,
-      className: `pt-seg ${segment.zone === 'peak' ? 'pt-seg-peak' : 'pt-seg-off'}`,
-      style: { width: `${((segment.endMinute - segment.startMinute) / 1440) * 100}%` },
+    const state = snapshot.state;
+    const view = buildWidgetView(t, state);
+    const sign = view.sign;
+    const timezone = view.timezone;
+    const countdown = view.countdown;
+    const localTime = view.localTime;
+    const widgetLabel = view.widgetLabel;
+    const scaleLabel = view.scaleLabel;
+    const segments = view.segments.map((segment) => h('span', {
+      key: segment.key,
+      className: segment.className,
+      style: { width: segment.width },
     }));
-
-    const tooltipLines = [
-      h('div', { key: 'prices', className: 'pt-tooltip-line' }, t('tooltip.prices')),
-      h('div', { key: 'schedule', className: 'pt-tooltip-line pt-tooltip-muted' }, t('tooltip.schedule')),
-    ];
-    if (state.isHoliday) {
-      tooltipLines.push(h('div', { key: 'holiday', className: 'pt-tooltip-line' }, t('tooltip.holiday')));
-    } else if (state.isWeekend) {
-      tooltipLines.push(h('div', { key: 'weekend', className: 'pt-tooltip-line' }, t('tooltip.weekend')));
-    }
+    const tooltipLines = view.tooltipLines.map((line) => h('div', {
+      key: line.key,
+      className: line.className,
+    }, line.text));
 
     const tooltip = tooltipOpen ? h('div', {
       className: 'pt-tooltip',
@@ -1009,12 +1248,7 @@ function createClient(externalRequire) {
       tooltipLines,
     ) : null;
 
-    const meta = [
-      h('span', { key: 'timezone' }, timezone),
-      state.isHoliday && state.holiday && state.holiday.nameRu
-        ? h('span', { key: 'holiday' }, `· ${t('holiday.today', { name: state.holiday.nameRu })}`)
-        : null,
-    ];
+    const meta = view.meta.map((item) => h('span', { key: item.key }, item.text));
 
     return h(React.Fragment, null,
       h('style', null, STYLES),
@@ -1027,7 +1261,9 @@ function createClient(externalRequire) {
         'data-prime-time': state.peak ? 'peak' : 'off-peak',
         'data-prime-time-now': localTime,
         'data-prime-time-offset': state.local.offsetLabel,
-        style: { '--pt-now': nowPercent },
+        'data-prime-time-calendar-known': state.calendarKnown ? 'true' : 'false',
+        'data-prime-time-calendar-through': String(state.calendarThrough),
+        style: { '--pt-now': view.nowPercent },
         onMouseEnter: () => setTooltipOpen(true),
         onMouseLeave: () => setTooltipOpen(false),
         onFocus: () => setTooltipOpen(true),
@@ -1049,7 +1285,7 @@ function createClient(externalRequire) {
           h('span', null, '24:00'),
         ),
         h('div', { className: 'pt-row' },
-          h('span', { className: 'pt-sign', style: { color: signColor } }, sign),
+          h('span', { className: 'pt-sign', style: { color: view.signColor } }, sign),
           h('span', { className: 'pt-countdown' }, countdown),
           h('div', { className: 'pt-meta' }, meta),
         ),

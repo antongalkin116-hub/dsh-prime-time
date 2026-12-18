@@ -9,13 +9,17 @@
  * Запуск: node scripts/control-points.cjs
  */
 
-const { mskDate, getZone } = require('../src/schedule.cjs');
+const { localWallTimeToUtcMs, getZone } = require('../src/schedule.cjs');
 const { formatCountdown, formatTimeZoneLabel } = require('../src/format.cjs');
 const { RU_DICTIONARY } = require('../src/locales.cjs');
 const { HOLIDAY_DATES, ADJUSTED_WORKING_WEEKENDS } = require('../src/holidays.cjs');
 
 const MOSCOW = Object.freeze({ timeZone: 'Europe/Moscow' });
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+
+function moscowDate(year, month, day, hour = 0, minute = 0, second = 0, millisecond = 0) {
+  return new Date(localWallTimeToUtcMs(year, month, day, hour, minute, second, millisecond, 'Europe/Moscow'));
+}
 
 function t(key, params) {
   if (RU_DICTIONARY[key] === undefined) return key;
@@ -48,35 +52,35 @@ function main() {
   console.log('Контрольные точки для Москвы (UTC+3); тарифное правило задано в UTC: 01:00–04:00 и 06:00–10:00.');
   console.log('Праздники: официальный календарь КНР 2026–2027; праздничная дата определяется по UTC+8.');
   console.log('');
-  row('пятница 10:30', mskDate(2026, 3, 13, 10, 30), 'peak');
-  row('пятница 13:30', mskDate(2026, 3, 13, 13, 30), 'off-peak');
-  row('четверг 08:00', mskDate(2026, 3, 12, 8, 0), 'off-peak');
-  row('четверг 09:30', mskDate(2026, 3, 12, 9, 30), 'peak');
-  row('понедельник 04:30', mskDate(2026, 3, 16, 4, 30), 'peak');
-  row('понедельник 07:30', mskDate(2026, 3, 16, 7, 30), 'off-peak');
+  row('пятница 10:30', moscowDate(2026, 3, 13, 10, 30), 'peak');
+  row('пятница 13:30', moscowDate(2026, 3, 13, 13, 30), 'off-peak');
+  row('четверг 08:00', moscowDate(2026, 3, 12, 8, 0), 'off-peak');
+  row('четверг 09:30', moscowDate(2026, 3, 12, 9, 30), 'peak');
+  row('понедельник 04:30', moscowDate(2026, 3, 16, 4, 30), 'peak');
+  row('понедельник 07:30', moscowDate(2026, 3, 16, 7, 30), 'off-peak');
 
   let weekendOk = true;
   for (const key of [[2026, 3, 14], [2026, 3, 15]]) {
     for (let hour = 0; hour < 24; hour += 1) {
       for (const minute of [0, 30]) {
-        if (getZone(mskDate(key[0], key[1], key[2], hour, minute), undefined, MOSCOW).zone !== 'off-peak') weekendOk = false;
+        if (getZone(moscowDate(key[0], key[1], key[2], hour, minute), undefined, MOSCOW).zone !== 'off-peak') weekendOk = false;
       }
     }
   }
   console.log(`${weekendOk ? 'OK' : 'FAIL'}  выходные по Москве 14–15.03.2026, все 24 часа (96 проверок) →  off-peak`);
   if (!weekendOk) process.exitCode = 1;
 
-  row('четверг 01.10.2026, Национальный день КНР', mskDate(2026, 10, 1, 10, 30), 'off-peak');
-  row('ровно 04:00', mskDate(2026, 3, 12, 4, 0), 'peak');
-  row('ровно 07:00', mskDate(2026, 3, 12, 7, 0), 'off-peak');
-  row('ровно 09:00', mskDate(2026, 3, 12, 9, 0), 'peak');
-  row('ровно 13:00', mskDate(2026, 3, 12, 13, 0), 'off-peak');
-  row('за 1 мс до 13:00 (12:59:59.999)', mskDate(2026, 3, 12, 12, 59, 59, 999), 'peak');
+  row('четверг 01.10.2026, Национальный день КНР', moscowDate(2026, 10, 1, 10, 30), 'off-peak');
+  row('ровно 04:00', moscowDate(2026, 3, 12, 4, 0), 'peak');
+  row('ровно 07:00', moscowDate(2026, 3, 12, 7, 0), 'off-peak');
+  row('ровно 09:00', moscowDate(2026, 3, 12, 9, 0), 'peak');
+  row('ровно 13:00', moscowDate(2026, 3, 12, 13, 0), 'off-peak');
+  row('за 1 мс до 13:00 (12:59:59.999)', moscowDate(2026, 3, 12, 12, 59, 59, 999), 'peak');
 
   const adjustedOk = ADJUSTED_WORKING_WEEKENDS.every((key) => {
     const [year, month, day] = key.split('-').map(Number);
     // 10:30 МСК = 07:30 UTC — внутри окна 06:00–10:00.
-    return getZone(mskDate(year, month, day, 10, 30), undefined, MOSCOW).zone === 'off-peak';
+    return getZone(moscowDate(year, month, day, 10, 30), undefined, MOSCOW).zone === 'off-peak';
   });
   console.log(`${adjustedOk ? 'OK' : 'FAIL'}  рабочие субботы/воскресенья КНР (11 переносов) остаются off-peak`);
   if (!adjustedOk) process.exitCode = 1;

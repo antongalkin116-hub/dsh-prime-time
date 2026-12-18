@@ -3,13 +3,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { mskDate, getZone } = require('../src/schedule.cjs');
+const { localWallTimeToUtcMs, getZone } = require('../src/schedule.cjs');
 const { getCountdownParts, formatCountdown, formatTimeZoneLabel } = require('../src/format.cjs');
 const { RU_DICTIONARY } = require('../src/locales.cjs');
 
 const MOSCOW = Object.freeze({ timeZone: 'Europe/Moscow' });
 const NEW_YORK = Object.freeze({ timeZone: 'America/New_York' });
 const KOLKATA = Object.freeze({ timeZone: 'Asia/Kolkata' });
+
+function moscowDate(year, month, day, hour = 0, minute = 0, second = 0, millisecond = 0) {
+  return new Date(localWallTimeToUtcMs(year, month, day, hour, minute, second, millisecond, 'Europe/Moscow'));
+}
 
 function t(key, params) {
   const template = RU_DICTIONARY[key];
@@ -23,7 +27,7 @@ function at(iso, options) {
 }
 
 test('Москва: пятница 11:20 → «до 13:00 — 1 ч 40 мин» (пример из ТЗ)', () => {
-  const state = getZone(mskDate(2026, 3, 13, 11, 20), undefined, MOSCOW);
+  const state = getZone(moscowDate(2026, 3, 13, 11, 20), undefined, MOSCOW);
   assert.equal(state.zone, 'peak');
   assert.deepEqual(getCountdownParts(state), {
     remainingMs: 100 * 60 * 1000,
@@ -40,33 +44,33 @@ test('Москва: пятница 11:20 → «до 13:00 — 1 ч 40 мин» (
 });
 
 test('Москва: пятница 13:00 → «до 04:00 (пн) — 2 дн 15 ч 00 мин»', () => {
-  const state = getCountdownParts(getZone(mskDate(2026, 3, 13, 13, 0), undefined, MOSCOW));
+  const state = getCountdownParts(getZone(moscowDate(2026, 3, 13, 13, 0), undefined, MOSCOW));
   assert.equal(state.days, 2);
   assert.equal(state.hours, 15);
   assert.equal(state.minutes, 0);
   assert.equal(state.time, '04:00');
   assert.equal(state.sameDay, false);
   assert.equal(state.weekday, 1);
-  assert.equal(formatCountdown(t, getZone(mskDate(2026, 3, 13, 13, 0), undefined, MOSCOW)), 'до 04:00 (пн) — 2 дн 15 ч 00 мин');
+  assert.equal(formatCountdown(t, getZone(moscowDate(2026, 3, 13, 13, 0), undefined, MOSCOW)), 'до 04:00 (пн) — 2 дн 15 ч 00 мин');
 });
 
 test('Москва: четверг 08:00 → «до 09:00 — 1 ч 00 мин»', () => {
-  assert.equal(formatCountdown(t, getZone(mskDate(2026, 3, 12, 8, 0), undefined, MOSCOW)), 'до 09:00 — 1 ч 00 мин');
+  assert.equal(formatCountdown(t, getZone(moscowDate(2026, 3, 12, 8, 0), undefined, MOSCOW)), 'до 09:00 — 1 ч 00 мин');
 });
 
 test('Москва: понедельник 04:30 → «до 07:00 — 2 ч 30 мин»; 07:30 → «до 09:00 — 1 ч 30 мин»', () => {
-  assert.equal(formatCountdown(t, getZone(mskDate(2026, 3, 16, 4, 30), undefined, MOSCOW)), 'до 07:00 — 2 ч 30 мин');
-  assert.equal(formatCountdown(t, getZone(mskDate(2026, 3, 16, 7, 30), undefined, MOSCOW)), 'до 09:00 — 1 ч 30 мин');
+  assert.equal(formatCountdown(t, getZone(moscowDate(2026, 3, 16, 4, 30), undefined, MOSCOW)), 'до 07:00 — 2 ч 30 мин');
+  assert.equal(formatCountdown(t, getZone(moscowDate(2026, 3, 16, 7, 30), undefined, MOSCOW)), 'до 09:00 — 1 ч 30 мин');
 });
 
 test('Москва: 12:59:59.999 → «до 13:00 — 1 мин»; в 13:00:00.000 отсчёт уже до понедельника', () => {
-  assert.equal(formatCountdown(t, getZone(mskDate(2026, 3, 13, 12, 59, 59, 999), undefined, MOSCOW)), 'до 13:00 — 1 мин');
-  assert.equal(formatCountdown(t, getZone(mskDate(2026, 3, 13, 13, 0, 0, 0), undefined, MOSCOW)), 'до 04:00 (пн) — 2 дн 15 ч 00 мин');
+  assert.equal(formatCountdown(t, getZone(moscowDate(2026, 3, 13, 12, 59, 59, 999), undefined, MOSCOW)), 'до 13:00 — 1 мин');
+  assert.equal(formatCountdown(t, getZone(moscowDate(2026, 3, 13, 13, 0, 0, 0), undefined, MOSCOW)), 'до 04:00 (пн) — 2 дн 15 ч 00 мин');
 });
 
 test('Москва: пятница 10:00 → «до 13:00 — 3 ч 00 мин»; праздничный вечер 30.09 → отсчёт до 8 октября', () => {
-  assert.equal(formatCountdown(t, getZone(mskDate(2026, 3, 13, 10, 0), undefined, MOSCOW)), 'до 13:00 — 3 ч 00 мин');
-  assert.equal(formatCountdown(t, getZone(mskDate(2026, 9, 30, 13, 30), undefined, MOSCOW)), 'до 04:00 (чт) — 7 дн 14 ч 30 мин');
+  assert.equal(formatCountdown(t, getZone(moscowDate(2026, 3, 13, 10, 0), undefined, MOSCOW)), 'до 13:00 — 3 ч 00 мин');
+  assert.equal(formatCountdown(t, getZone(moscowDate(2026, 9, 30, 13, 30), undefined, MOSCOW)), 'до 04:00 (чт) — 7 дн 14 ч 30 мин');
 });
 
 test('Индия +5:30: четверг 11:40 IST в peak → «до 15:30 — 3 ч 50 мин»', () => {
@@ -155,9 +159,9 @@ test('подпись пояса динамическая: Москва, Нью-�
   assert.equal(formatTimeZoneLabel(t, at('2026-01-15T12:00:00.000Z', { timeZone: 'UTC' }).local), 'время вашего компьютера (UTC+0)');
 });
 
-test('подсказка при наведении: в прайм-тайм цены вдвое выше, пример с 0.15 до 0.30 долларов', () => {
+test('подсказка о ценах называет обе модели: deepseek-flash 0.15 → 0.30 и deepseek-v4-pro 0.66 → 1.32', () => {
   assert.equal(
     RU_DICTIONARY['tooltip.prices'],
-    'В прайм-тайм цены в 2 раза выше. Например, ввод с кэш-промахом: $0.15 → $0.30 за 1 млн токенов.',
+    'В прайм-тайм цены в 2 раза выше. Ввод с кэш-промахом за 1 млн токенов: deepseek-flash — $0.15 → $0.30; deepseek-v4-pro — $0.66 → $1.32.',
   );
 });

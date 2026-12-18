@@ -1,6 +1,6 @@
 {
   "name": "dsh-prime-time",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Индикатор прайм-тайма DeepSeek в интерфейсе DeepSeek Harness: локальное время, шкала суток, обратный отсчёт.",
   "license": "MIT",
   "author": "Anton Galkin",
@@ -11,13 +11,23 @@
     "prime-time",
     "pricing"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/antongalkin116-hub/dsh-prime-time.git"
+  },
+  "homepage": "https://github.com/antongalkin116-hub/dsh-prime-time#readme",
+  "bugs": {
+    "url": "https://github.com/antongalkin116-hub/dsh-prime-time/issues"
+  },
   "type": "module",
   "engines": {
+    "node": ">=20",
     "dsh": "^0.3.0-rc.3"
   },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./schedule": "./src/schedule.cjs",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -25,16 +35,18 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
+    "src",
     "locale/*.json",
     "icon.svg",
+    "docs/screenshots",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"
   ],
   "scripts": {
     "build": "node build.mjs",
-    "test": "node tests/schedule.test.cjs && node tests/timezones.test.cjs && node tests/format.test.cjs",
-    "check": "node build.mjs && node tests/schedule.test.cjs && node tests/timezones.test.cjs && node tests/format.test.cjs"
+    "test": "node tests/schedule.test.cjs && node tests/contract.test.cjs && node tests/timezones.test.cjs && node tests/format.test.cjs && node tests/view.test.cjs && node tests/reference.test.cjs && node tests/iana.test.cjs && node tests/packaging.test.cjs",
+    "check": "node build.mjs && node tests/schedule.test.cjs && node tests/contract.test.cjs && node tests/timezones.test.cjs && node tests/format.test.cjs && node tests/view.test.cjs && node tests/reference.test.cjs && node tests/iana.test.cjs && node tests/packaging.test.cjs"
   },
   "dsh": {
     "bundle": {

@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { join } = require('node:path');
 
 const {
   getZone,
@@ -242,40 +244,134 @@ test('смещение берётся на текущее мгновение: в
   assert.equal(afterFall.local.minute, 30);
 });
 
-test('без options getZone использует системные Date-аксессоры: смена TZ меняет час, смещение, подпись и шкалу', () => {
-  const original = process.env.TZ;
-  try {
-    process.env.TZ = 'Europe/Moscow';
-    let state = getZone(new Date('2026-01-15T12:00:00.000Z'));
-    assert.equal(state.local.offsetMinutes, 180);
-    assert.equal(state.local.hour, 15);
-    assert.equal(formatTimeZoneLabel(ruT, state.local), 'время московское (UTC+3)');
-    assert.deepEqual(boundaryMinutes(state), [0, 240, 420, 540, 780, 1440]);
+// Системный путь getZone(new Date()) без options проверяется в НАСТОЯЩИХ дочерних
+// процессах с TZ=...: внутрипроцессная запись process.env.TZ на Windows и части
+// версий Node может не примениться к уже созданным Date-аксессорам. stdio:'inherit'
+// выбран намеренно: дочерний вывод виден в отчёте, а статус выхода проверяется здесь.
+const TZ_PROBE = join(__dirname, 'helpers', 'tz-probe.cjs');
+for (const zone of ['Europe/Moscow', 'America/New_York', 'Asia/Kolkata', 'Pacific/Kiritimati', 'Etc/GMT+12', 'UTC']) {
+  test(`дочерний процесс TZ=${zone}: getZone без options даёт местный час, смещение, подпись и шкалу`, () => {
+    const result = spawnSync(process.execPath, [TZ_PROBE], {
+      env: { ...process.env, TZ: zone },
+      stdio: 'inherit',
+    });
+    assert.equal(result.error, undefined, `не удалось запустить дочерний процесс: ${result.error}`);
+    assert.equal(result.status, 0, `дочерний процесс TZ=${zone} завершился со статусом ${result.status}`);
+  });
+}
 
-    process.env.TZ = 'America/New_York';
-    state = getZone(new Date('2026-01-15T12:00:00.000Z'));
-    assert.equal(state.local.offsetMinutes, -300);
-    assert.equal(state.local.hour, 7);
-    assert.equal(formatTimeZoneLabel(ruT, state.local), 'время вашего компьютера (UTC\u22125)');
-    assert.deepEqual(boundaryMinutes(state), [0, 60, 300, 1200, 1380, 1440]);
+// ───────────────────────── v1.2: DST-дыры и повторяющийся час ─────────────────────────
 
-    state = getZone(new Date('2026-07-15T12:00:00.000Z'));
-    assert.equal(state.local.offsetMinutes, -240);
-    assert.equal(state.local.hour, 8);
-    assert.equal(formatTimeZoneLabel(ruT, state.local), 'время вашего компьютера (UTC\u22124)');
-    assert.deepEqual(boundaryMinutes(state), [0, 120, 360, 1260, 1440]);
+test('Santiago 06.09.2026: полночь не существует → первый действительный момент после разрыва, 04:00Z (01:00 −03)', () => {
+  const ms = localWallTimeToUtcMs(2026, 9, 6, 0, 0, 0, 0, 'America/Santiago');
+  assert.equal(new Date(ms).toISOString(), '2026-09-06T04:00:00.000Z');
+  const local = getLocalParts(new Date(ms), 'America/Santiago');
+  assert.deepEqual([local.dateKey, local.hour, local.minute, local.offsetMinutes], ['2026-09-06', 1, 0, -180]);
+  // Первый момент после разрыва — это и есть запрошенная локальная полночь по правилу «первый валидный после дыры».
+  assert.equal(new Date(ms - 1).getTime(), Date.parse('2026-09-06T03:59:59.999Z'));
+  const before = getLocalParts(new Date(ms - 1), 'America/Santiago');
+  assert.deepEqual([before.dateKey, before.hour, before.minute, before.offsetMinutes], ['2026-09-05', 23, 59, -240]);
+  // Ровно 01:00 уже существует и даёт тот же момент.
+  assert.equal(localWallTimeToUtcMs(2026, 9, 6, 1, 0, 0, 0, 'America/Santiago'), ms);
+  // Середина несуществующего часа 00:30 → тот же первый валидный момент после разрыва.
+  assert.equal(localWallTimeToUtcMs(2026, 9, 6, 0, 30, 0, 0, 'America/Santiago'), ms);
+});
 
-    process.env.TZ = 'Asia/Kolkata';
-    state = getZone(new Date('2026-01-15T12:00:00.000Z'));
-    assert.equal(state.local.offsetMinutes, 330);
-    assert.equal(state.local.hour, 17);
-    assert.equal(state.local.minute, 30);
-    assert.equal(formatTimeZoneLabel(ruT, state.local), 'время вашего компьютера (UTC+5:30)');
-    assert.deepEqual(boundaryMinutes(state), [0, 390, 570, 690, 930, 1440]);
-  } finally {
-    if (original === undefined) delete process.env.TZ;
-    else process.env.TZ = original;
+test('Santiago 06.09.2026: локальные сутки начинаются в 04:00Z, длятся 23 часа и не захватывают 23:00 предыдущего дня', () => {
+  const start = localWallTimeToUtcMs(2026, 9, 6, 0, 0, 0, 0, 'America/Santiago');
+  const end = localWallTimeToUtcMs(2026, 9, 7, 0, 0, 0, 0, 'America/Santiago');
+  assert.equal(new Date(start).toISOString(), '2026-09-06T04:00:00.000Z');
+  assert.equal(new Date(end).toISOString(), '2026-09-07T03:00:00.000Z');
+  assert.equal((end - start) / 3600000, 23);
+  const state = getZone(new Date('2026-09-06T12:00:00Z'), undefined, { timeZone: 'America/Santiago' });
+  assert.equal(state.local.dateKey, '2026-09-06');
+  assert.equal(state.local.offsetMinutes, -180);
+  const bounds = boundaryMinutes(state);
+  assert.deepEqual(bounds, [0, 1320, 1440]);
+  assert.deepEqual(segmentZones(state), ['off-peak', 'peak']);
+  // Красный вечерний участок 22:00–24:00 — это понедельник 01–04 UTC, уже после перехода.
+  assert.equal(new Date(start).toISOString() < new Date('2026-09-06T04:00:00Z').toISOString(), false);
+});
+
+test('Beirut 29.03.2026: полуночная дыра → 22:00Z 28 марта (01:00 +03), а не полночь по старому смещению', () => {
+  const ms = localWallTimeToUtcMs(2026, 3, 29, 0, 0, 0, 0, 'Asia/Beirut');
+  assert.equal(new Date(ms).toISOString(), '2026-03-28T22:00:00.000Z');
+  const local = getLocalParts(new Date(ms), 'Asia/Beirut');
+  assert.deepEqual([local.dateKey, local.hour, local.minute, local.offsetMinutes], ['2026-03-29', 1, 0, 180]);
+  const before = getLocalParts(new Date(ms - 1), 'Asia/Beirut');
+  assert.deepEqual([before.dateKey, before.hour, before.minute, before.offsetMinutes], ['2026-03-28', 23, 59, 120]);
+  assert.equal(localWallTimeToUtcMs(2026, 3, 29, 0, 30, 0, 0, 'Asia/Beirut'), ms);
+  assert.equal(localWallTimeToUtcMs(2026, 3, 29, 1, 0, 0, 0, 'Asia/Beirut'), ms);
+});
+
+test('Cairo 24.04.2026: полуночная дыра → 22:00Z 23 апреля (01:00 +03)', () => {
+  const ms = localWallTimeToUtcMs(2026, 4, 24, 0, 0, 0, 0, 'Africa/Cairo');
+  assert.equal(new Date(ms).toISOString(), '2026-04-23T22:00:00.000Z');
+  const local = getLocalParts(new Date(ms), 'Africa/Cairo');
+  assert.deepEqual([local.dateKey, local.hour, local.minute, local.offsetMinutes], ['2026-04-24', 1, 0, 180]);
+  const before = getLocalParts(new Date(ms - 1), 'Africa/Cairo');
+  assert.deepEqual([before.dateKey, before.hour, before.minute, before.offsetMinutes], ['2026-04-23', 23, 59, 120]);
+  assert.equal(localWallTimeToUtcMs(2026, 4, 24, 0, 15, 0, 0, 'Africa/Cairo'), ms);
+});
+
+test('New York 08.03.2026 02:30 не существует → первый валидный после дыры: 07:00Z (03:00 EDT), а не 01:30', () => {
+  const ms = localWallTimeToUtcMs(2026, 3, 8, 2, 30, 0, 0, 'America/New_York');
+  assert.equal(new Date(ms).toISOString(), '2026-03-08T07:00:00.000Z');
+  const local = getLocalParts(new Date(ms), 'America/New_York');
+  assert.deepEqual([local.dateKey, local.hour, local.minute, local.offsetMinutes], ['2026-03-08', 3, 0, -240]);
+  const before = getLocalParts(new Date(ms - 1), 'America/New_York');
+  assert.deepEqual([before.hour, before.minute, before.second, before.offsetMinutes], [1, 59, 59, -300]);
+  // Любое время внутри дыры 02:00–02:59:59.999 отображается на первый момент после разрыва.
+  for (const [h, m, s, milli] of [[2, 0, 0, 0], [2, 0, 0, 1], [2, 30, 0, 0], [2, 59, 59, 999]]) {
+    assert.equal(localWallTimeToUtcMs(2026, 3, 8, h, m, s, milli, 'America/New_York'), ms, `${h}:${m}:${s}.${milli}`);
   }
+  // 01:59:59.999 и 03:00:00.000 — уже существующие моменты по разные стороны.
+  assert.equal(new Date(localWallTimeToUtcMs(2026, 3, 8, 1, 59, 59, 999, 'America/New_York')).toISOString(), '2026-03-08T06:59:59.999Z');
+  assert.equal(new Date(localWallTimeToUtcMs(2026, 3, 8, 3, 0, 0, 0, 'America/New_York')).toISOString(), '2026-03-08T07:00:00.000Z');
+});
+
+test('New York fall-back 01.11.2026 01:30 повторяется → выбирается ПЕРВОЕ вхождение (EDT, 05:30Z)', () => {
+  const ms = localWallTimeToUtcMs(2026, 11, 1, 1, 30, 0, 0, 'America/New_York');
+  assert.equal(new Date(ms).toISOString(), '2026-11-01T05:30:00.000Z');
+  const first = getLocalParts(new Date(ms), 'America/New_York');
+  const second = getLocalParts(new Date(ms + 3600000), 'America/New_York');
+  assert.deepEqual([first.dateKey, first.hour, first.minute, first.offsetMinutes], ['2026-11-01', 1, 30, -240]);
+  assert.deepEqual([second.dateKey, second.hour, second.minute, second.offsetMinutes], ['2026-11-01', 1, 30, -300]);
+  assert.equal(new Date(ms - 1).getTime(), Date.parse('2026-11-01T05:29:59.999Z'));
+  const before = getLocalParts(new Date(ms - 1), 'America/New_York');
+  assert.deepEqual([before.hour, before.minute, before.second, before.offsetMinutes], [1, 29, 59, -240]);
+  // Граница повтора: 01:00 и 01:59:59.999 выбирают первое вхождение, 02:00 — уже однозначное ESТ.
+  assert.equal(new Date(localWallTimeToUtcMs(2026, 11, 1, 1, 0, 0, 0, 'America/New_York')).toISOString(), '2026-11-01T05:00:00.000Z');
+  assert.equal(new Date(localWallTimeToUtcMs(2026, 11, 1, 1, 59, 59, 999, 'America/New_York')).toISOString(), '2026-11-01T05:59:59.999Z');
+  assert.equal(new Date(localWallTimeToUtcMs(2026, 11, 1, 2, 0, 0, 0, 'America/New_York')).toISOString(), '2026-11-01T07:00:00.000Z');
+  // Сутки fall-back длятся 25 часов и начинаются в 04:00Z (00:00 EDT — первое вхождение).
+  const start = localWallTimeToUtcMs(2026, 11, 1, 0, 0, 0, 0, 'America/New_York');
+  const end = localWallTimeToUtcMs(2026, 11, 2, 0, 0, 0, 0, 'America/New_York');
+  assert.equal(new Date(start).toISOString(), '2026-11-01T04:00:00.000Z');
+  assert.equal(new Date(end).toISOString(), '2026-11-02T05:00:00.000Z');
+  assert.equal((end - start) / 3600000, 25);
+});
+
+test('UTC+14 (Pacific/Kiritimati) и UTC−12 (Etc/GMT+12): местные сутки, шкала и подпись на краях диапазона', () => {
+  const plus14 = getZone(new Date('2026-01-15T12:00:00Z'), undefined, { timeZone: 'Pacific/Kiritimati' });
+  assert.equal(plus14.local.dateKey, '2026-01-16');
+  assert.equal(plus14.local.hour, 2);
+  assert.equal(plus14.local.offsetMinutes, 840);
+  assert.equal(plus14.local.offsetLabel, 'UTC+14');
+  assert.equal(formatTimeZoneLabel(ruT, plus14.local), 'время вашего компьютера (UTC+14)');
+  assert.deepEqual(boundaryMinutes(plus14), [0, 900, 1080, 1200, 1440]);
+  const plus14midnight = new Date(localWallTimeToUtcMs(2026, 1, 16, 0, 0, 0, 0, 'Pacific/Kiritimati'));
+  assert.equal(plus14midnight.toISOString(), '2026-01-15T10:00:00.000Z');
+
+  const minus12 = getZone(new Date('2026-01-15T12:00:00Z'), undefined, { timeZone: 'Etc/GMT+12' });
+  assert.equal(minus12.local.dateKey, '2026-01-15');
+  assert.equal(minus12.local.hour, 0);
+  assert.equal(minus12.local.offsetMinutes, -720);
+  assert.equal(minus12.local.offsetLabel, 'UTC\u221212');
+  assert.equal(formatTimeZoneLabel(ruT, minus12.local), 'время вашего компьютера (UTC\u221212)');
+  assert.deepEqual(boundaryMinutes(minus12), [0, 780, 960, 1080, 1320, 1440]);
+  const minus12midnight = new Date(localWallTimeToUtcMs(2026, 1, 15, 0, 0, 0, 0, 'Etc/GMT+12'));
+  assert.equal(minus12midnight.toISOString(), '2026-01-15T12:00:00.000Z');
 });
 
 test('подпись «время московское» не подставляется в другой зоне с тем же смещением +3', () => {

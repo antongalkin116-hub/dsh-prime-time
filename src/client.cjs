@@ -7,7 +7,7 @@
  */
 
 const { getZone } = require('./schedule.cjs');
-const { formatCountdown, formatTimeZoneLabel } = require('./format.cjs');
+const { buildWidgetView } = require('./view.cjs');
 const { RU_DICTIONARY } = require('./locales.cjs');
 
 const NAMESPACE = 'prime-time';
@@ -190,6 +190,9 @@ const STYLES = `
   color: var(--dsw-alias-label-primary);
   opacity: 0.82;
 }
+.pt-tooltip-warning {
+  color: var(--dsw-alias-state-warn-primary);
+}
 `;
 
 /**
@@ -201,7 +204,10 @@ function createClient(externalRequire) {
   const h = React.createElement;
 
   function PrimeTimeWidget({ t }) {
-    const [now, setNow] = React.useState(() => new Date());
+    const [snapshot, setSnapshot] = React.useState(() => {
+      const current = new Date();
+      return { state: getZone(current) };
+    });
     const [tooltipOpen, setTooltipOpen] = React.useState(false);
     const tooltipId = React.useId();
 
@@ -211,9 +217,11 @@ function createClient(externalRequire) {
       const tick = () => {
         if (disposed) return;
         const current = new Date();
-        setNow(current);
-        const state = getZone(current);
-        const sinceBoundary = state.nextChange.getTime() - current.getTime();
+        const nextState = getZone(current);
+        // getZone вызывается один раз за тик; рендер берёт готовое состояние
+        // из снимка, а не пересчитывает расписание повторно.
+        setSnapshot({ state: nextState });
+        const sinceBoundary = nextState.nextChange.getTime() - current.getTime();
         const untilNextSecond = 1000 - (((current.getTime() % 1000) + 1000) % 1000);
         // Просыпаемся на следующей секунде для отсчёта, но не позже границы
         // зоны: за 30 мс до неё ставим отдельное пробуждение сразу после неё.
@@ -227,33 +235,23 @@ function createClient(externalRequire) {
       };
     }, []);
 
-    const state = getZone(now);
-    const sign = state.peak ? t('sign.peak') : t('sign.offPeak');
-    const signColor = state.peak
-      ? 'var(--dsw-alias-state-error-primary)'
-      : 'var(--dsw-alias-state-success-primary)';
-    const timezone = formatTimeZoneLabel(t, state.local);
-    const countdown = formatCountdown(t, state);
-    const localTime = `${String(state.local.hour).padStart(2, '0')}:${String(state.local.minute).padStart(2, '0')}`;
-    const nowPercent = `${(state.local.minutesSinceMidnight / 1440) * 100}%`;
-    const widgetLabel = t('widget.aria', { sign, countdown, timezone });
-    const scaleLabel = t('scale.aria', { time: localTime, sign });
-
-    const segments = state.segments.map((segment, index) => h('span', {
-      key: index,
-      className: `pt-seg ${segment.zone === 'peak' ? 'pt-seg-peak' : 'pt-seg-off'}`,
-      style: { width: `${((segment.endMinute - segment.startMinute) / 1440) * 100}%` },
+    const state = snapshot.state;
+    const view = buildWidgetView(t, state);
+    const sign = view.sign;
+    const timezone = view.timezone;
+    const countdown = view.countdown;
+    const localTime = view.localTime;
+    const widgetLabel = view.widgetLabel;
+    const scaleLabel = view.scaleLabel;
+    const segments = view.segments.map((segment) => h('span', {
+      key: segment.key,
+      className: segment.className,
+      style: { width: segment.width },
     }));
-
-    const tooltipLines = [
-      h('div', { key: 'prices', className: 'pt-tooltip-line' }, t('tooltip.prices')),
-      h('div', { key: 'schedule', className: 'pt-tooltip-line pt-tooltip-muted' }, t('tooltip.schedule')),
-    ];
-    if (state.isHoliday) {
-      tooltipLines.push(h('div', { key: 'holiday', className: 'pt-tooltip-line' }, t('tooltip.holiday')));
-    } else if (state.isWeekend) {
-      tooltipLines.push(h('div', { key: 'weekend', className: 'pt-tooltip-line' }, t('tooltip.weekend')));
-    }
+    const tooltipLines = view.tooltipLines.map((line) => h('div', {
+      key: line.key,
+      className: line.className,
+    }, line.text));
 
     const tooltip = tooltipOpen ? h('div', {
       className: 'pt-tooltip',
@@ -264,12 +262,7 @@ function createClient(externalRequire) {
       tooltipLines,
     ) : null;
 
-    const meta = [
-      h('span', { key: 'timezone' }, timezone),
-      state.isHoliday && state.holiday && state.holiday.nameRu
-        ? h('span', { key: 'holiday' }, `· ${t('holiday.today', { name: state.holiday.nameRu })}`)
-        : null,
-    ];
+    const meta = view.meta.map((item) => h('span', { key: item.key }, item.text));
 
     return h(React.Fragment, null,
       h('style', null, STYLES),
@@ -282,7 +275,9 @@ function createClient(externalRequire) {
         'data-prime-time': state.peak ? 'peak' : 'off-peak',
         'data-prime-time-now': localTime,
         'data-prime-time-offset': state.local.offsetLabel,
-        style: { '--pt-now': nowPercent },
+        'data-prime-time-calendar-known': state.calendarKnown ? 'true' : 'false',
+        'data-prime-time-calendar-through': String(state.calendarThrough),
+        style: { '--pt-now': view.nowPercent },
         onMouseEnter: () => setTooltipOpen(true),
         onMouseLeave: () => setTooltipOpen(false),
         onFocus: () => setTooltipOpen(true),
@@ -304,7 +299,7 @@ function createClient(externalRequire) {
           h('span', null, '24:00'),
         ),
         h('div', { className: 'pt-row' },
-          h('span', { className: 'pt-sign', style: { color: signColor } }, sign),
+          h('span', { className: 'pt-sign', style: { color: view.signColor } }, sign),
           h('span', { className: 'pt-countdown' }, countdown),
           h('div', { className: 'pt-meta' }, meta),
         ),

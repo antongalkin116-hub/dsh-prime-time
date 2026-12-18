@@ -6,29 +6,38 @@
  * тесты Node). Сборщик кладёт их в крошечный реестр модулей внутри фабрики
  * window.__ModuleLoader__.load(...) — формата клиентского загрузчика DSH.
  * Внешним остаётся только require('react') из таблицы браузерных модулей DSH.
+ *
+ * Модуль экспортирует renderBundle(): тест синхронизации src → client.js
+ * сравнивает результат со строкой в файле, не запуская дочерний процесс и не
+ * переписывая файл. Запись на диск выполняется только при прямом запуске
+ * `node build.mjs`.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
-const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
-const modules = [
+/** Порядок модулей в бандле: зависимости идут раньше потребителей. */
+export const BUNDLE_MODULES = Object.freeze([
   'holidays.cjs',
   'schedule.cjs',
   'format.cjs',
+  'view.cjs',
   'locales.cjs',
   'client.cjs',
-];
+]);
 
-const definitions = modules.map((name) => {
-  const source = readFileSync(join(root, 'src', name), 'utf8').replace(/\r\n/g, '\n').trimEnd();
-  return `    __define(${JSON.stringify(name)}, function (require, module, exports) {\n${source}\n    });`;
-}).join('\n\n');
+/** Собирает точный текст client.js из текущих package.json и src/*.cjs. */
+export function renderBundle() {
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const definitions = BUNDLE_MODULES.map((name) => {
+    const source = readFileSync(join(root, 'src', name), 'utf8').replace(/\r\n/g, '\n').trimEnd();
+    return `    __define(${JSON.stringify(name)}, function (require, module, exports) {\n${source}\n    });`;
+  }).join('\n\n');
 
-const output = `/* Сгенерировано build.mjs из src/*.cjs. Не редактируйте вручную. */
+  return `/* Сгенерировано build.mjs из src/*.cjs. Не редактируйте вручную. */
 window.__ModuleLoader__.load({
   id: ${JSON.stringify(pkg.name)},
   factory(require) {
@@ -57,8 +66,16 @@ ${definitions}
   },
 });
 `;
+}
 
-const target = join(root, 'client.js');
-writeFileSync(target, output, 'utf8');
-console.log('Собрано: client.js');
-console.log(`Пакет: ${pkg.name}; модулей в бандле: ${modules.length}; размер: ${Buffer.byteLength(output, 'utf8')} байт.`);
+function main() {
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const output = renderBundle();
+  writeFileSync(join(root, 'client.js'), output, 'utf8');
+  console.log('Собрано: client.js');
+  console.log(`Пакет: ${pkg.name}; модулей в бандле: ${BUNDLE_MODULES.length}; размер: ${Buffer.byteLength(output, 'utf8')} байт.`);
+}
+
+const invokedPath = process.argv[1];
+const invokedDirectly = invokedPath !== undefined && pathToFileURL(resolve(invokedPath)).href === import.meta.url;
+if (invokedDirectly) main();
