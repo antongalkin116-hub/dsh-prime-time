@@ -1,0 +1,24 @@
+# Зависимости и служебные файлы Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Локальные испытательные профили, отчёты и временные файлы
+test-*/
+.dsh-test-home/
+.dsh-test-home*/
+*.log
+*.tmp
+*.err
+
+# Локальные заметки и пробы, не относящиеся к плагину
+ПРОБА_*.md
+
+# Среда разработки и ОС
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini

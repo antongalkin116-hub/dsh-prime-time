@@ -1,0 +1,51 @@
+{
+  "name": "dsh-prime-time",
+  "version": "1.1.0",
+  "description": "Индикатор прайм-тайма DeepSeek в интерфейсе DeepSeek Harness: локальное время, шкала суток, обратный отсчёт.",
+  "license": "MIT",
+  "author": "Anton Galkin",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "prime-time",
+    "pricing"
+  ],
+  "type": "module",
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node tests/schedule.test.cjs && node tests/timezones.test.cjs && node tests/format.test.cjs",
+    "check": "node build.mjs && node tests/schedule.test.cjs && node tests/timezones.test.cjs && node tests/format.test.cjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

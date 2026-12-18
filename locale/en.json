@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DeepSeek prime time",
+    "description": "Shows above the composer whether DeepSeek is currently in its expensive or cheap hours: a day scale, a prominent zone label, and a countdown to the next change, all in your computer's local time. The tariff rule is defined in UTC (Mon–Fri 01:00–04:00 and 06:00–10:00, except PRC public holidays), so the scale follows your time zone and daylight saving automatically. PRC holidays use the Chinese calendar date (UTC+8); holidays for 2026–2027 come from the official State Council of the PRC notices, other years follow the plain Mon–Fri rule. Uses no network and no tokens. The indicator itself is in Russian."
+  }
+}
